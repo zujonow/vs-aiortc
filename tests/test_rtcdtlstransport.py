@@ -94,6 +94,24 @@ class RTCCertificateTest(TestCase):
         self.assertEqual(fingerprints[2].algorithm, "sha-512")
         self.assertEqual(len(fingerprints[2].value), 191)
 
+    def test_client_hello_fits_one_datagram(self) -> None:
+        """
+        RTCDtlsTransport._write_ssl sends one bio_read(1500) per flush, so the
+        ClientHello must fit in it. OpenSSL 4.1 (cryptography 51) offers
+        DTLS 1.3 with an ML-KEM key share by default: 1656 bytes, cut mid-record.
+        """
+        certificate = RTCCertificate.generateCertificate()
+        ssl = SSL.Connection(
+            certificate._create_ssl_context(srtp_profiles=[SRTP_AES128_CM_SHA1_80])
+        )
+        ssl.set_connect_state()
+        with self.assertRaises(SSL.WantReadError):
+            ssl.do_handshake()
+
+        ssl.bio_read(1500)
+        with self.assertRaises(SSL.WantReadError):
+            ssl.bio_read(1500)
+
 
 class RTCDtlsTransportTest(TestCase):
     def assertCounters(

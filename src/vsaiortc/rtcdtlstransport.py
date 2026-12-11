@@ -64,6 +64,8 @@ class SRTPProtectionProfile:
         )
 
 
+DTLS1_2_VERSION = 0xFEFD  # pyOpenSSL does not export it
+
 SRTP_AEAD_AES_256_GCM = SRTPProtectionProfile(
     libsrtp_profile=Policy.SRTP_PROFILE_AEAD_AES_256_GCM,
     openssl_profile=b"SRTP_AEAD_AES_256_GCM",
@@ -195,6 +197,11 @@ class RTCCertificate:
         self, srtp_profiles: list[SRTPProtectionProfile]
     ) -> SSL.Context:
         ctx = SSL.Context(SSL.DTLS_METHOD)
+        # OpenSSL 4.1 offers DTLS 1.3 by default, with a 1216-byte ML-KEM key
+        # share: the ClientHello outgrows the single bio_read(1500) in
+        # _write_ssl and the peer never sees all of it.
+        # ponytail: DTLS 1.2 only; for 1.3, flush whole records (unified headers).
+        ctx.set_max_proto_version(DTLS1_2_VERSION)
         ctx.set_verify(
             SSL.VERIFY_PEER | SSL.VERIFY_FAIL_IF_NO_PEER_CERT, lambda *args: True
         )
