@@ -44,7 +44,7 @@ def create_audio_frame(
         for i in range(samples):
             sample = int(sample_func(i) * 32767)
             buf.extend(int.to_bytes(sample, 2, sys.byteorder, signed=True))
-        p.update(buf)
+        p.update(bytes(buf))
     frame.pts = pts
     frame.sample_rate = sample_rate
     frame.time_base = fractions.Fraction(1, sample_rate)
@@ -641,7 +641,7 @@ class RtpUtilTest(TestCase):
             )
         )
 
-        packet = RtpPacket.parse(data, extensions_map)
+        packet = RtpPacket.parse(bytes(data), extensions_map)
 
         # check mapped values
         self.assertEqual(packet.extensions.abs_send_time, 0x123456)
