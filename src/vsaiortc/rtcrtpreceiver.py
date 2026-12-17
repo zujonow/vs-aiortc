@@ -14,7 +14,7 @@ from av.frame import Frame
 from . import clock
 from .codecs import depayload, get_capabilities, get_decoder, is_rtx
 from .exceptions import InvalidStateError
-from .jitterbuffer import JitterBuffer
+from .jitterbuffer import AudioJitterBuffer, JitterBuffer
 from .mediastreams import MediaStreamError, MediaStreamTrack
 from .rate import RemoteBitrateEstimator
 from .rtcdtlstransport import RTCDtlsTransport
@@ -318,7 +318,9 @@ class RTCRtpReceiver:
         self.__decoder_thread: Optional[threading.Thread] = None
         self.__kind = kind
         if kind == "audio":
-            self.__jitter_buffer = JitterBuffer(capacity=16, prefetch=4)
+            self.__jitter_buffer: JitterBuffer | AudioJitterBuffer = AudioJitterBuffer(
+                capacity=16, max_wait=4
+            )
             self.__nack_generator = None
             self.__remote_bitrate_estimator = None
         else:
@@ -628,8 +630,9 @@ class RTCRtpReceiver:
         if pli_flag:
             await self._send_rtcp_pli(packet.ssrc)
 
-        # if we have a complete encoded frame, decode it
-        if encoded_frame is not None and self.__decoder_thread:
+        # decode every complete encoded frame; for audio, a packet that fills a gap
+        # can release several queued frames at once
+        while encoded_frame is not None and self.__decoder_thread:
             raw_timestamp = encoded_frame.timestamp
             encoded_frame.timestamp = self.__timestamp_mapper.map(raw_timestamp)
             # Re-key onto the value the decoded frame will carry as `.pts`, so
@@ -641,6 +644,11 @@ class RTCRtpReceiver:
                     for k in list(self.__capture_times)[: _CAPTURE_CACHE // 2]:
                         del self.__capture_times[k]
             self.__decoder_queue.put((codec, encoded_frame))
+            encoded_frame = (
+                self.__jitter_buffer.pop()
+                if isinstance(self.__jitter_buffer, AudioJitterBuffer)
+                else None
+            )
 
     async def _run_rtcp(self) -> None:
         self.__log_debug("- RTCP started")
