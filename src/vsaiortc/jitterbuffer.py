@@ -122,3 +122,58 @@ class JitterBuffer:
             if i == self._capacity - 1:
                 return True
         return False
+
+
+class AudioJitterBuffer:
+    """
+    Reorders audio RTP packets and releases each one as soon as it is next in sequence.
+
+    An audio RTP packet (Opus, G.711) always carries one complete frame, so there is
+    nothing to reassemble. ``JitterBuffer(prefetch=4)`` still held every frame until
+    four later frames had arrived: 4 x 40 ms on a steady stream, and with DTX, where the
+    sender emits one packet per ~400 ms of silence, the last frames of an utterance sat
+    in the buffer for ~0.8 s until the silence packets caught up.
+
+    A missing packet is waited for only until ``max_wait`` later packets are queued
+    behind it; then it is given up for lost and the queue resumes from the next one.
+    """
+
+    def __init__(self, capacity: int = 16, max_wait: int = 4) -> None:
+        self._capacity = capacity
+        self._max_wait = max_wait
+        self._next: Optional[int] = None
+        self._packets: dict[int, RtpPacket] = {}
+
+    def add(self, packet: RtpPacket) -> tuple[bool, Optional[JitterFrame]]:
+        seq = packet.sequence_number
+        if self._next is None:
+            self._next = seq
+        ahead = uint16_add(seq, -self._next)
+        if ahead >= 0x8000:
+            # behind the next expected packet: late or duplicate, unless the
+            # sequence jumped back far enough to be a restarted stream
+            if uint16_add(self._next, -seq) < MAX_MISORDER:
+                return False, None
+            self._packets.clear()
+            self._next = seq
+        elif ahead >= self._capacity:
+            # too far ahead to wait for the gap: restart from this packet
+            self._packets.clear()
+            self._next = seq
+        self._packets[seq] = packet
+        return False, self.pop()
+
+    def pop(self) -> Optional[JitterFrame]:
+        """
+        Return the next frame if it can be released, else None. Call again until
+        None: one packet that fills a gap can release several queued frames.
+        """
+        if not self._packets:
+            return None
+        if self._next not in self._packets:
+            if len(self._packets) < self._max_wait:
+                return None
+            self._next = min(self._packets, key=lambda s: uint16_add(s, -self._next))
+        packet = self._packets.pop(self._next)
+        self._next = uint16_add(self._next, 1)
+        return JitterFrame(data=packet._data, timestamp=packet.timestamp)  # type: ignore
